@@ -9,9 +9,12 @@ from pydantic import ValidationError
 from controller.attacker import ALLOWED_TARGETS
 from controller.llm import LLMClient
 from controller.models import (
+    CodePatch,
     ExperimentPlan,
     ExperimentReport,
+    ExperimentResult,
     FixConfig,
+    FixVerificationResult,
     Topology,
 )
 from controller.planner import SERVICE_DESCRIPTIONS
@@ -23,11 +26,129 @@ REPORTER_SYSTEM_PROMPT = (
     "observed impact, prediction score, recovery status, and probe evidence, produce a concise "
     "post-experiment report as a single JSON object with this exact schema: "
     '{"summary": "...", "root_cause": "...", "evidence": ["..."], '
-    '"fix": {"dependency": "payments"|"inventory", "timeout_ms": 800, "fallback": true}}. '
+    '"fix": {"dependency": "payments"|"inventory", "timeout_ms": 800, "fallback": true}, '
+    '"code_patch": {"file": "shop/orders/main.py", "description": "...", "diff": "- old\\n+ new"}}. '
     "Rules: fix.dependency MUST be one of [\"payments\", \"inventory\"]; fix.timeout_ms MUST be "
     "an integer between 100 and 5000; fix.fallback MUST be a boolean. Never recommend retrying "
     "payment charges because of double-charge risk."
 )
+
+
+def default_code_patch(dependency: str, timeout_ms: int = 800) -> CodePatch:
+    """Return a deterministic code diff for the given dependency resilience switch."""
+    timeout_s = round(timeout_ms / 1000.0, 2)
+    if dependency == "inventory":
+        return CodePatch(
+            file="shop/orders/main.py",
+            description=(
+                f"Add {timeout_ms}ms timeout and pending_stock_check fallback on inventory call"
+            ),
+            diff=(
+                "- inv_resp = await client.post(f\"{INVENTORY_URL}/reserve\", json=payload)\n"
+                "+ try:\n"
+                f"+     inv_resp = await client.post(f\"{{INVENTORY_URL}}/reserve\", json=payload, timeout={timeout_s})\n"
+                "+     inv_resp.raise_for_status()\n"
+                "+ except (httpx.TimeoutException, httpx.HTTPError):\n"
+                "+     inventory_status = \"pending_stock_check\""
+            ),
+        )
+    return CodePatch(
+        file="shop/orders/main.py",
+        description=f"Add {timeout_ms}ms timeout and pending fallback on payments call (no blind retries)",
+        diff=(
+            "- pay_resp = await client.post(f\"{PAYMENTS_URL}/charge\", json=payload)\n"
+            "+ try:\n"
+            f"+     pay_resp = await client.post(f\"{{PAYMENTS_URL}}/charge\", json=payload, timeout={timeout_s})\n"
+            "+     pay_resp.raise_for_status()\n"
+            "+ except (httpx.TimeoutException, httpx.HTTPError):\n"
+            "+     # Do not retry charges (double-charge risk); accept order as pending\n"
+            "+     payment_status = \"pending\""
+        ),
+    )
+
+
+def build_postmortem_markdown(
+    experiment: ExperimentResult,
+    verification: FixVerificationResult | None = None,
+) -> str:
+    """Render a shareable Markdown incident post-mortem for an experiment."""
+    plan = experiment.plan
+    report = experiment.report
+    fix = report.fix or FixConfig(
+        dependency=plan.target if plan.target in ALLOWED_TARGETS else "payments",
+        timeout_ms=800,
+        fallback=True,
+    )
+    patch = report.code_patch or default_code_patch(fix.dependency, fix.timeout_ms)
+
+    predicted_str = ", ".join(plan.predicted_impact) if plan.predicted_impact else "none"
+    observed_str = (
+        ", ".join(experiment.observed_impact) if experiment.observed_impact else "none"
+    )
+    evidence_lines = (
+        "\n".join(f"- {item}" for item in report.evidence)
+        if report.evidence
+        else "- No additional probe anomalies recorded."
+    )
+
+    lines = [
+        f"# Faultline Post-Mortem: `{experiment.id}`",
+        "",
+        f"**Date:** {experiment.created_at or 'N/A'}  ",
+        f"**Target:** `{plan.target}` | **Attack:** `{plan.type}` ({plan.duration_s}s)  ",
+        f"**Prediction Accuracy:** {round(experiment.prediction_score * 100)}% (`{experiment.prediction_score:.2f}`)  ",
+        f"**Recovered:** {'Yes' if experiment.recovered else 'No'}",
+        "",
+        "## Hypothesis",
+        plan.hypothesis or "No hypothesis provided.",
+        "",
+        "## Impact Comparison",
+        f"- **Predicted Impact:** {predicted_str}",
+        f"- **Observed Impact (excluding target):** {observed_str}",
+        "",
+        "## Summary",
+        report.summary or "N/A",
+        "",
+        "## Root Cause",
+        report.root_cause or "N/A",
+        "",
+        "## Evidence",
+        evidence_lines,
+        "",
+        "## Recommended Fix & Code Diff",
+        f"- **Resilience Switch:** `dependency={fix.dependency}`, `timeout_ms={fix.timeout_ms}`, `fallback={fix.fallback}`",
+        f"- **File:** `{patch.file}` — {patch.description}",
+        "",
+        "```diff",
+        patch.diff,
+        "```",
+        "",
+    ]
+
+    if verification is not None:
+        before_imp = (
+            ", ".join(verification.before.observed_impact)
+            if verification.before.observed_impact
+            else "none"
+        )
+        after_imp = (
+            ", ".join(verification.after.observed_impact)
+            if verification.after.observed_impact
+            else "none"
+        )
+        lines.extend(
+            [
+                "## Before / After Verification",
+                f"- **Outcome:** {'Verified Improved' if verification.improved else 'No Improvement'}",
+                f"- **Summary:** {verification.summary}",
+                f"- **Before Fix Impacted:** {before_imp}",
+                f"- **After Fix Impacted:** {after_imp}",
+                f"- **Rerun Experiment ID:** `{verification.after.id}`",
+                "",
+            ]
+        )
+
+    return "\n".join(lines)
 
 
 def template_report(
@@ -78,11 +199,13 @@ def template_report(
         if svc and state:
             evidence.append(f"Probe observed {svc}={state} ({lat} ms)")
 
+    fix_cfg = FixConfig(dependency=dependency, timeout_ms=800, fallback=True)
     return ExperimentReport(
         summary=summary,
         root_cause=root_cause,
         evidence=evidence,
-        fix=FixConfig(dependency=dependency, timeout_ms=800, fallback=True),
+        fix=fix_cfg,
+        code_patch=default_code_patch(fix_cfg.dependency, fix_cfg.timeout_ms),
         source="fallback",
     )
 
@@ -102,6 +225,16 @@ def _validate_llm_report(raw: dict[str, Any], default_dependency: str) -> Experi
         dep = default_dependency if default_dependency in ALLOWED_TARGETS else "payments"
         report = report.model_copy(
             update={"fix": FixConfig(dependency=dep, timeout_ms=800, fallback=True)}
+        )
+
+    if report.code_patch is None or not report.code_patch.diff.strip():
+        assert report.fix is not None
+        report = report.model_copy(
+            update={
+                "code_patch": default_code_patch(
+                    report.fix.dependency, report.fix.timeout_ms
+                )
+            }
         )
 
     return report.model_copy(update={"source": "llm"})
