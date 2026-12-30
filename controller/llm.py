@@ -52,7 +52,7 @@ class LLMClient:
         base_url: str | None = None,
         timeout_s: float = DEFAULT_TIMEOUT_S,
     ) -> None:
-        load_dotenv()
+        load_dotenv(override=True)
         self.provider = (provider or os.getenv("LLM_PROVIDER") or "openai").strip().lower()
         self.model = (model or os.getenv("LLM_MODEL") or "gpt-4o-mini").strip()
         self.api_key = (api_key if api_key is not None else os.getenv("LLM_API_KEY", "")).strip()

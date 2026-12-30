@@ -194,6 +194,31 @@ def test_api_plan_endpoint_returns_valid_plan() -> None:
     assert data["source"] in {"llm", "fallback"}
 
 
+def test_scenario_prompt_keyword_fallback() -> None:
+    client = TestClient(app)
+
+    r1 = client.post(
+        "/api/plan",
+        json={"prompt": "Simulate a Black Friday payment gateway slowdown"},
+    )
+    assert r1.status_code == 200
+    d1 = r1.json()
+    assert d1["type"] == "latency"
+    assert d1["target"] == "payments"
+
+    r2 = client.post("/api/plan", json={"prompt": "Kill inventory"})
+    assert r2.status_code == 200
+    d2 = r2.json()
+    assert d2["type"] == "kill"
+    assert d2["target"] == "inventory"
+
+    r3 = client.post("/api/plan", json={"prompt": "Freeze inventory stock service"})
+    assert r3.status_code == 200
+    d3 = r3.json()
+    assert d3["type"] == "pause"
+    assert d3["target"] == "inventory"
+
+
 def test_real_llm_plan_call_when_configured() -> None:
     load_dotenv()
     api_key = os.getenv("LLM_API_KEY", "").strip()
