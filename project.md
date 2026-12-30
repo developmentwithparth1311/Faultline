@@ -213,37 +213,37 @@ Other events: `attack_started`, `attack_stopped`, `report_ready`.
 `curl -X POST localhost:8100/checkout -H "Content-Type: application/json" -d '{"item":"book","qty":1}'` returns a confirmed order.
 
 ### Phase 2: Discovery
-- [ ] Parse Compose into nodes and edges. Declare call edges with the label `chaos.calls` (for example `inventory,payments`), since proxy URLs hide the real target.
-- [ ] `GET /api/topology`.
+- [x] Parse Compose into nodes and edges. Declare call edges with the label `chaos.calls` (for example `inventory,payments`), since proxy URLs hide the real target.
+- [x] `GET /api/topology`.
 
 **Done when:** pytest confirms the edges gateway->orders, orders->inventory, orders->payments, inventory->redis.
 
 ### Phase 3: Attack engine
-- [ ] `kill`, `pause`, `latency` with all safety rules.
+- [x] `kill`, `pause`, `latency` with all safety rules.
 
 **Done when:** an integration test runs each attack, confirms the effect and confirms full recovery. Attacking `gateway` is rejected.
 
 ### Phase 4: Monitor and results
-- [ ] Poll every 500 ms, emit WebSocket events, save experiments to SQLite.
-- [ ] Compute `observed_impact` and `recovered`.
+- [x] Poll every 500 ms, emit WebSocket events, save experiments to SQLite.
+- [x] Compute `observed_impact` and `recovered`.
 
 **Done when:** killing `payments` marks payments `down` and `orders` and `gateway` `degraded`, then all return to `healthy` within 20 s of revert.
 
 ### Phase 5: AI planner and reporter
-- [ ] `llm.py`, planner, reporter, fallbacks, prediction score.
+- [x] `llm.py`, planner, reporter, fallbacks, prediction score.
 
 **Done when:** tests pass with a mocked LLM (valid, invalid and timeout cases), and one real call succeeds.
 
 ### Phase 6: Fix and verify
-- [ ] Fix endpoint, rerun with the same plan, before/after comparison.
-- [ ] Reset endpoint.
+- [x] Fix endpoint, rerun with the same plan, before/after comparison.
+- [x] Reset endpoint.
 
 **Done when:** `latency` on payments degrades checkout before the fix, and after the fix checkout returns `pending` in under 1.5 s.
 
 ### Phase 7: Dashboard
-- [ ] Service map with live colours.
-- [ ] Buttons: Ask AI, Attack, Apply Fix and Rerun, Reset.
-- [ ] Report panel, predicted vs observed, before/after.
+- [x] Service map with live colours.
+- [x] Buttons: Ask AI, Attack, Apply Fix and Rerun, Reset.
+- [x] Report panel, predicted vs observed, before/after.
 
 **Done when:** the full demo story runs from the browser without using a terminal.
 
