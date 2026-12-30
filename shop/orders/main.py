@@ -3,6 +3,8 @@
 import asyncio
 import os
 import uuid
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Literal
 
 import httpx
@@ -15,7 +17,21 @@ PAYMENTS_URL = os.getenv("PAYMENTS_URL", "http://toxiproxy:9002")
 # Default weak timeout (effectively unbounded for 3s latency injection)
 WEAK_TIMEOUT_S = 30.0
 
-app = FastAPI(title="Shop Orders")
+http_client: httpx.AsyncClient | None = None
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    global http_client
+    http_client = httpx.AsyncClient(timeout=WEAK_TIMEOUT_S)
+    try:
+        yield
+    finally:
+        await http_client.aclose()
+        http_client = None
+
+
+app = FastAPI(title="Shop Orders", lifespan=lifespan)
 
 
 class ResilienceSetting(BaseModel):
@@ -44,6 +60,11 @@ def _default_resilience() -> dict[str, ResilienceSetting]:
 resilience_config: dict[str, ResilienceSetting] = _default_resilience()
 
 
+def _client() -> httpx.AsyncClient:
+    assert http_client is not None
+    return http_client
+
+
 def _timeout_for(dependency: str) -> float:
     setting = resilience_config[dependency]
     if setting.timeout_ms is not None:
@@ -61,8 +82,7 @@ async def _probe_dependency(name: str, url: str) -> dict[str, str]:
     timeout_s = _timeout_for(name)
     setting = resilience_config[name]
     try:
-        async with httpx.AsyncClient(timeout=timeout_s) as client:
-            resp = await client.get(f"{url}/probe")
+        resp = await _client().get(f"{url}/probe", timeout=timeout_s)
         if resp.status_code == 200:
             return {"dependency": name, "status": "ok"}
         if setting.fallback:
@@ -96,11 +116,11 @@ async def create_order(req: OrderRequest) -> dict:
     inv_timeout = _timeout_for("inventory")
     inventory_status = "reserved"
     try:
-        async with httpx.AsyncClient(timeout=inv_timeout) as client:
-            inv_resp = await client.post(
-                f"{INVENTORY_URL}/reserve",
-                json={"item": req.item, "qty": req.qty},
-            )
+        inv_resp = await _client().post(
+            f"{INVENTORY_URL}/reserve",
+            json={"item": req.item, "qty": req.qty},
+            timeout=inv_timeout,
+        )
         if inv_resp.status_code != 200:
             if inv_setting.fallback:
                 inventory_status = "pending_stock_check"
@@ -119,11 +139,11 @@ async def create_order(req: OrderRequest) -> dict:
     pay_timeout = _timeout_for("payments")
     payment_status = "charged"
     try:
-        async with httpx.AsyncClient(timeout=pay_timeout) as client:
-            pay_resp = await client.post(
-                f"{PAYMENTS_URL}/charge",
-                json={"order_id": order_id, "amount": float(req.qty) * 10.0},
-            )
+        pay_resp = await _client().post(
+            f"{PAYMENTS_URL}/charge",
+            json={"order_id": order_id, "amount": float(req.qty) * 10.0},
+            timeout=pay_timeout,
+        )
         if pay_resp.status_code != 200:
             if pay_setting.fallback:
                 payment_status = "pending"

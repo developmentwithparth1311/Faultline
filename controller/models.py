@@ -80,3 +80,11 @@ class ExperimentResult(BaseModel):
     recovered: bool = False
     report: ExperimentReport = Field(default_factory=ExperimentReport)
     created_at: str = ""
+
+
+class FixVerificationResult(BaseModel):
+    fix_applied: FixConfig
+    before: ExperimentResult
+    after: ExperimentResult
+    improved: bool
+    summary: str
