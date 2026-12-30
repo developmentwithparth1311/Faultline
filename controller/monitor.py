@@ -10,7 +10,7 @@ import httpx
 from fastapi import WebSocket
 
 from controller.discovery import discover_topology
-from controller.models import ServiceState, ServiceStatus
+from controller.models import ServiceState, ServiceStatus, TimelineEvent
 
 logger = logging.getLogger(__name__)
 
@@ -55,10 +55,14 @@ class ServiceMonitor:
         self._running = False
         self._clients: set[WebSocket] = set()
 
-        # Active experiment impact recording
+        # Active experiment impact & timeline recording
         self._recording = False
+        self._record_start: float = 0.0
         self._recorded_degraded: set[str] = set()
         self._recorded_events: list[dict[str, Any]] = []
+        self._timeline: list[TimelineEvent] = []
+        self._last_timeline_state: dict[str, ServiceState] = {}
+        self._last_timeline_offset_ms: dict[str, int] = {}
 
     @property
     def services(self) -> dict[str, int]:
@@ -128,9 +132,28 @@ class ServiceMonitor:
                 self._clients.discard(ws)
 
     def start_recording(self) -> None:
-        """Begin recording services that leave the healthy state during an attack."""
+        """Begin recording services that leave healthy and capture cascade timeline events."""
         self._recorded_degraded = set()
         self._recorded_events = []
+        self._timeline = []
+        self._last_timeline_state = {}
+        self._last_timeline_offset_ms = {}
+        self._record_start = time.monotonic()
+
+        # Capture baseline t=0ms snapshot for all known services
+        for svc, st in sorted(self._states.items()):
+            self._timeline.append(
+                TimelineEvent(
+                    offset_ms=0,
+                    service=svc,
+                    state=st.state,
+                    latency_ms=st.latency_ms,
+                    ts=st.ts,
+                )
+            )
+            self._last_timeline_state[svc] = st.state
+            self._last_timeline_offset_ms[svc] = 0
+
         self._recording = True
 
     def stop_recording(self, target: str) -> tuple[list[str], list[dict[str, Any]]]:
@@ -138,6 +161,10 @@ class ServiceMonitor:
         self._recording = False
         observed = sorted(svc for svc in self._recorded_degraded if svc != target)
         return observed, list(self._recorded_events)
+
+    def get_recorded_timeline(self) -> list[TimelineEvent]:
+        """Return the chronological cascade timeline captured during the last recording."""
+        return list(self._timeline)
 
     async def poll_once(self, service: str, port: int) -> ServiceStatus:
         """Check /health then /probe for one service and classify its state."""
@@ -191,9 +218,26 @@ class ServiceMonitor:
             "ts": status.ts,
         }
 
-        if self._recording and state != "healthy":
-            self._recorded_degraded.add(service)
-            self._recorded_events.append(event)
+        if self._recording:
+            offset_ms = max(0, int((time.monotonic() - self._record_start) * 1000))
+            prev_state = self._last_timeline_state.get(service)
+            prev_offset = self._last_timeline_offset_ms.get(service, -1000)
+            if prev_state != state or (offset_ms - prev_offset) >= 1000:
+                self._timeline.append(
+                    TimelineEvent(
+                        offset_ms=offset_ms,
+                        service=service,
+                        state=state,
+                        latency_ms=latency_ms,
+                        ts=ts,
+                    )
+                )
+                self._last_timeline_state[service] = state
+                self._last_timeline_offset_ms[service] = offset_ms
+
+            if state != "healthy":
+                self._recorded_degraded.add(service)
+                self._recorded_events.append(event)
 
         await self.broadcast(event)
         return status

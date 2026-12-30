@@ -5,7 +5,13 @@ import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 
-from controller.models import ExperimentPlan, ExperimentReport, ExperimentResult
+from controller.models import (
+    ExperimentPlan,
+    ExperimentReport,
+    ExperimentResult,
+    FixVerificationResult,
+    TimelineEvent,
+)
 
 DEFAULT_DB_PATH = Path(__file__).resolve().parent.parent / "faultline.db"
 
@@ -37,6 +43,28 @@ class ExperimentStore:
                 )
                 """
             )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS verifications (
+                    experiment_id TEXT PRIMARY KEY,
+                    verification_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS experiment_events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    experiment_id TEXT NOT NULL,
+                    offset_ms INTEGER NOT NULL,
+                    service TEXT NOT NULL,
+                    state TEXT NOT NULL,
+                    latency_ms INTEGER NOT NULL,
+                    ts TEXT NOT NULL
+                )
+                """
+            )
             conn.commit()
 
     def save_experiment(self, result: ExperimentResult) -> ExperimentResult:
@@ -60,10 +88,58 @@ class ExperimentStore:
                     stored.report.model_dump_json(),
                 ),
             )
+            conn.execute(
+                "DELETE FROM experiment_events WHERE experiment_id = ?",
+                (stored.id,),
+            )
+            if stored.timeline:
+                conn.executemany(
+                    """
+                    INSERT INTO experiment_events (
+                        experiment_id, offset_ms, service, state, latency_ms, ts
+                    ) VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    [
+                        (
+                            stored.id,
+                            ev.offset_ms,
+                            ev.service,
+                            ev.state,
+                            ev.latency_ms,
+                            ev.ts,
+                        )
+                        for ev in stored.timeline
+                    ],
+                )
             conn.commit()
         return stored
 
-    def _row_to_result(self, row: sqlite3.Row) -> ExperimentResult:
+    def _load_timeline(
+        self, conn: sqlite3.Connection, experiment_id: str
+    ) -> list[TimelineEvent]:
+        rows = conn.execute(
+            """
+            SELECT offset_ms, service, state, latency_ms, ts
+            FROM experiment_events
+            WHERE experiment_id = ?
+            ORDER BY offset_ms ASC, id ASC
+            """,
+            (experiment_id,),
+        ).fetchall()
+        return [
+            TimelineEvent(
+                offset_ms=int(r["offset_ms"]),
+                service=r["service"],
+                state=r["state"],
+                latency_ms=int(r["latency_ms"]),
+                ts=r["ts"],
+            )
+            for r in rows
+        ]
+
+    def _row_to_result(
+        self, row: sqlite3.Row, timeline: list[TimelineEvent] | None = None
+    ) -> ExperimentResult:
         return ExperimentResult(
             id=row["id"],
             created_at=row["created_at"],
@@ -72,6 +148,7 @@ class ExperimentStore:
             prediction_score=float(row["prediction_score"]),
             recovered=bool(row["recovered"]),
             report=ExperimentReport.model_validate_json(row["report_json"]),
+            timeline=timeline or [],
         )
 
     def get_experiment(self, experiment_id: str) -> ExperimentResult | None:
@@ -80,9 +157,10 @@ class ExperimentStore:
                 "SELECT * FROM experiments WHERE id = ?",
                 (experiment_id,),
             ).fetchone()
-        if row is None:
-            return None
-        return self._row_to_result(row)
+            if row is None:
+                return None
+            timeline = self._load_timeline(conn, experiment_id)
+        return self._row_to_result(row, timeline=timeline)
 
     def list_experiments(self, limit: int = 50) -> list[ExperimentResult]:
         with self._connect() as conn:
@@ -90,4 +168,32 @@ class ExperimentStore:
                 "SELECT * FROM experiments ORDER BY created_at DESC LIMIT ?",
                 (limit,),
             ).fetchall()
-        return [self._row_to_result(row) for row in rows]
+            return [
+                self._row_to_result(row, timeline=self._load_timeline(conn, row["id"]))
+                for row in rows
+            ]
+
+    def save_verification(
+        self, experiment_id: str, verification: FixVerificationResult
+    ) -> None:
+        now = datetime.now(timezone.utc).isoformat()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO verifications (
+                    experiment_id, verification_json, created_at
+                ) VALUES (?, ?, ?)
+                """,
+                (experiment_id, verification.model_dump_json(), now),
+            )
+            conn.commit()
+
+    def get_verification(self, experiment_id: str) -> FixVerificationResult | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT verification_json FROM verifications WHERE experiment_id = ?",
+                (experiment_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        return FixVerificationResult.model_validate_json(row["verification_json"])
