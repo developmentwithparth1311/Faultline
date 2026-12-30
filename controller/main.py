@@ -9,14 +9,16 @@ from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 
 from controller.attacker import AttackConflictError, AttackEngine, AttackNotAllowedError
 from controller.discovery import discover_topology
+from controller.llm import LLMClient
 from controller.models import (
     ExperimentPlan,
-    ExperimentReport,
     ExperimentResult,
     RunExperimentRequest,
     Topology,
 )
 from controller.monitor import ServiceMonitor, compute_prediction_score
+from controller.planner import generate_plan
+from controller.reporter import generate_report
 from controller.store import ExperimentStore
 
 attack_engine = AttackEngine()
@@ -55,10 +57,22 @@ async def get_topology() -> Topology:
     return discover_topology()
 
 
+@app.post("/api/plan", response_model=ExperimentPlan)
+async def create_plan() -> ExperimentPlan:
+    """Ask the AI planner (with rule-based fallback) to suggest an experiment."""
+    topology = discover_topology()
+    return await generate_plan(
+        topology=topology,
+        probe_states=monitor.states,
+        llm_client=LLMClient(),
+    )
+
+
 @app.post("/api/experiments", response_model=ExperimentResult)
 async def run_experiment(req: RunExperimentRequest) -> ExperimentResult:
-    """Run an allowlisted chaos experiment, record impact, verify recovery, and persist."""
+    """Run an allowlisted chaos experiment, record impact, generate report, and persist."""
     experiment_id = str(uuid.uuid4())
+    topology = discover_topology()
     plan = ExperimentPlan(
         type=req.type,
         target=req.target,
@@ -104,9 +118,19 @@ async def run_experiment(req: RunExperimentRequest) -> ExperimentResult:
     except AttackConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
-    observed_impact, _events = monitor.stop_recording(target=req.target)
+    observed_impact, events = monitor.stop_recording(target=req.target)
     recovered = await monitor.wait_for_recovery(timeout_s=20.0)
     prediction_score = compute_prediction_score(plan.predicted_impact, observed_impact)
+
+    report = await generate_report(
+        topology=topology,
+        plan=plan,
+        observed_impact=observed_impact,
+        prediction_score=prediction_score,
+        recovered=recovered,
+        probe_events=events,
+        llm_client=LLMClient(),
+    )
 
     result = ExperimentResult(
         id=experiment_id,
@@ -114,7 +138,7 @@ async def run_experiment(req: RunExperimentRequest) -> ExperimentResult:
         observed_impact=observed_impact,
         prediction_score=prediction_score,
         recovered=recovered,
-        report=ExperimentReport(),
+        report=report,
         created_at=_now_iso(),
     )
     stored = store.save_experiment(result)
