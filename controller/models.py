@@ -1,5 +1,7 @@
 """Pydantic data models for Faultline controller."""
 
+from typing import Literal
+
 from pydantic import BaseModel, Field
 
 
@@ -20,3 +22,12 @@ class Topology(BaseModel):
     project: str
     nodes: list[ServiceNode]
     edges: list[TopologyEdge]
+
+
+AttackType = Literal["kill", "pause", "latency"]
+
+
+class AttackRequest(BaseModel):
+    type: AttackType
+    target: str
+    duration_s: int = Field(default=15, ge=1, le=30)
