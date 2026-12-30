@@ -204,9 +204,9 @@ Other events: `attack_started`, `attack_stopped`, `report_ready`.
 **Done when:** `uvicorn controller.main:app --port 8000` starts and `curl localhost:8000/health` returns 200.
 
 ### Phase 1: Demo shop
-- [ ] Four services, redis, toxiproxy, Compose file with `name: shop` and healthchecks.
-- [ ] Label `inventory` and `payments` with `chaos.enabled=true`.
-- [ ] Weak and fixed behaviour in `orders`.
+- [x] Four services, redis, toxiproxy, Compose file with `name: shop` and healthchecks.
+- [x] Label `inventory` and `payments` with `chaos.enabled=true`.
+- [x] Weak and fixed behaviour in `orders`.
 
 **Done when:**
 `docker compose -f shop/docker-compose.yml up -d --build` is healthy, and
