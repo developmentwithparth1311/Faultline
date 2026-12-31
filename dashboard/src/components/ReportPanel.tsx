@@ -1,16 +1,48 @@
+import { useEffect, useRef, useState } from "react";
 import type {
+  AttackType,
+  CodePatch,
   ExperimentPlan,
   ExperimentResult,
   FixVerificationResult,
 } from "../types";
+
+const ATTACK_TYPE_OPTIONS: AttackType[] = [
+  "latency",
+  "jitter",
+  "reset_peer",
+  "bandwidth",
+  "pause",
+  "kill",
+];
 
 interface ReportPanelProps {
   plan: ExperimentPlan | null;
   experiment: ExperimentResult | null;
   verification: FixVerificationResult | null;
   isAttacking: boolean;
+  isBusy: boolean;
   activeTarget: string | null;
+  scenarioPrompt: string;
+  onScenarioPromptChange: (value: string) => void;
+  onSubmitScenario: (prompt?: string) => void;
+  onChangePlanType?: (attackType: AttackType) => void;
 }
+
+const SCENARIO_PRESETS = [
+  {
+    label: "Black Friday Slowdown",
+    prompt: "Simulate a Black Friday payment gateway slowdown",
+  },
+  {
+    label: "Payment Outage",
+    prompt: "Kill payments service during peak checkout",
+  },
+  {
+    label: "Inventory Freeze",
+    prompt: "Freeze inventory stock service",
+  },
+];
 
 function ServiceTagList({
   items,
@@ -48,14 +80,91 @@ function ServiceTagList({
   );
 }
 
+function CodePatchViewer({ patch }: { patch: CodePatch }) {
+  const [open, setOpen] = useState(true);
+  const [copied, setCopied] = useState(false);
+
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard.writeText(patch.diff);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1500);
+    } catch {
+      // clipboard unavailable
+    }
+  };
+
+  return (
+    <div className="rounded-md border border-zinc-800 bg-[#09090b]">
+      <div className="flex items-center justify-between gap-2 px-3 py-2">
+        <button
+          type="button"
+          onClick={() => setOpen((v) => !v)}
+          className="flex items-center gap-1.5 text-left text-[11px] font-medium text-zinc-300 hover:text-zinc-100"
+        >
+          <span className="font-mono text-[10px] text-zinc-500">
+            {open ? "▾" : "▸"}
+          </span>
+          <span>Suggested Code Patch</span>
+          <span className="font-mono text-[10px] text-zinc-500">
+            {patch.file}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={handleCopy}
+          className="rounded border border-zinc-800 bg-zinc-900 px-2 py-0.5 text-[10px] font-medium text-zinc-300 transition-colors hover:border-zinc-700 hover:text-zinc-100"
+        >
+          {copied ? "Copied" : "Copy Diff"}
+        </button>
+      </div>
+
+      {open && (
+        <div className="border-t border-zinc-800/80 px-3 py-2.5">
+          <p className="mb-2 text-[11px] text-zinc-400">{patch.description}</p>
+          <pre className="overflow-x-auto rounded border border-zinc-800/80 bg-[#050507] p-2.5 font-mono text-[11px] leading-relaxed">
+            {patch.diff.split("\n").map((line, idx) => {
+              const isAdd = line.startsWith("+");
+              const isDel = line.startsWith("-");
+              const lineClass = isAdd
+                ? "bg-emerald-500/10 text-emerald-300"
+                : isDel
+                ? "bg-red-500/10 text-red-300"
+                : "text-zinc-400";
+              return (
+                <div key={idx} className={`px-1 ${lineClass}`}>
+                  {line}
+                </div>
+              );
+            })}
+          </pre>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function ReportPanel({
   plan,
   experiment,
   verification,
   isAttacking,
+  isBusy,
   activeTarget,
+  scenarioPrompt,
+  onScenarioPromptChange,
+  onSubmitScenario,
+  onChangePlanType,
 }: ReportPanelProps) {
   const currentStep = verification ? 3 : experiment ? 2 : plan ? 1 : 0;
+  const verificationRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    if (verification && verificationRef.current) {
+      verificationRef.current.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+  }, [verification]);
 
   return (
     <div className="flex h-full flex-col bg-[#0d0d10]">
@@ -112,7 +221,7 @@ export function ReportPanel({
           </div>
         )}
 
-        {/* Section 1: Experiment Plan */}
+        {/* Section 1: Experiment Plan & Scenario Prompt */}
         <section className="rounded-lg border border-zinc-800 bg-[#111113] p-4">
           <div className="flex items-center justify-between">
             <h2 className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
@@ -125,12 +234,57 @@ export function ReportPanel({
             )}
           </div>
 
+          {/* Natural-language scenario input */}
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              onSubmitScenario(scenarioPrompt);
+            }}
+            className="mt-3 space-y-2"
+          >
+            <div className="flex gap-1.5">
+              <input
+                id="scenario-prompt"
+                name="scenario-prompt"
+                type="text"
+                value={scenarioPrompt}
+                onChange={(e) => onScenarioPromptChange(e.target.value)}
+                disabled={isBusy}
+                placeholder='e.g. "What if payments slows down during Black Friday?"'
+                className="min-w-0 flex-1 rounded-md border border-zinc-800 bg-[#09090b] px-2.5 py-1.5 text-xs text-zinc-100 placeholder-zinc-500 outline-none transition-colors focus:border-blue-500 disabled:opacity-50"
+              />
+              <button
+                type="submit"
+                disabled={isBusy}
+                className="shrink-0 rounded-md border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 text-xs font-medium text-zinc-200 transition-colors hover:border-zinc-700 hover:bg-zinc-800 disabled:opacity-40"
+              >
+                Plan
+              </button>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {SCENARIO_PRESETS.map((preset) => (
+                <button
+                  key={preset.label}
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() => {
+                    onScenarioPromptChange(preset.prompt);
+                    onSubmitScenario(preset.prompt);
+                  }}
+                  className="rounded border border-zinc-800 bg-[#09090b] px-2 py-0.5 text-[11px] text-zinc-400 transition-colors hover:border-zinc-700 hover:text-zinc-200 disabled:opacity-40"
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
+          </form>
+
           {!plan ? (
-            <div className="mt-3 rounded-md border border-dashed border-zinc-800 bg-zinc-950/50 p-4 text-center">
+            <div className="mt-3 rounded-md border border-dashed border-zinc-800 bg-zinc-950/50 p-3.5 text-center">
               <p className="text-xs leading-relaxed text-zinc-400">
-                Select <span className="font-medium text-zinc-200">Ask AI</span>{" "}
-                to analyze the discovered service graph and propose a targeted
-                chaos experiment.
+                Type a scenario above, pick a preset, or select{" "}
+                <span className="font-medium text-zinc-200">Ask AI</span> to
+                propose a targeted chaos experiment.
               </p>
             </div>
           ) : (
@@ -140,9 +294,28 @@ export function ReportPanel({
                   <div className="text-[10px] uppercase tracking-wide text-zinc-500">
                     Fault
                   </div>
-                  <div className="mt-0.5 font-mono text-xs font-medium text-zinc-100">
-                    {plan.type}
-                  </div>
+                  {onChangePlanType ? (
+                    <select
+                      id="plan-fault-type"
+                      name="plan-fault-type"
+                      value={plan.type}
+                      disabled={isBusy}
+                      onChange={(e) =>
+                        onChangePlanType(e.target.value as AttackType)
+                      }
+                      className="mt-0.5 w-full rounded border border-zinc-800 bg-[#111113] px-1 py-0.5 font-mono text-xs font-medium text-zinc-100 outline-none focus:border-blue-500 disabled:opacity-50"
+                    >
+                      {ATTACK_TYPE_OPTIONS.map((t) => (
+                        <option key={t} value={t}>
+                          {t}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <div className="mt-0.5 font-mono text-xs font-medium text-zinc-100">
+                      {plan.type}
+                    </div>
+                  )}
                 </div>
                 <div>
                   <div className="text-[10px] uppercase tracking-wide text-zinc-500">
@@ -288,13 +461,30 @@ export function ReportPanel({
                   </div>
                 </div>
               )}
+
+              {experiment.report.code_patch && (
+                <CodePatchViewer patch={experiment.report.code_patch} />
+              )}
+
+              <div className="pt-1">
+                <a
+                  href={`/api/experiments/${encodeURIComponent(experiment.id)}/postmortem`}
+                  download={`postmortem-${experiment.id}.md`}
+                  className="inline-flex w-full items-center justify-center gap-2 rounded-md border border-zinc-800 bg-zinc-900 px-3 py-2 text-xs font-medium text-zinc-200 transition-colors hover:border-zinc-700 hover:bg-zinc-800"
+                >
+                  <span>Export Post-Mortem (.md)</span>
+                </a>
+              </div>
             </div>
           </section>
         )}
 
         {/* Section 3: Before / After Verification */}
         {verification && (
-          <section className="rounded-lg border border-zinc-800 bg-[#111113] p-4">
+          <section
+            ref={verificationRef}
+            className="rounded-lg border border-zinc-800 bg-[#111113] p-4"
+          >
             <div className="flex items-center justify-between">
               <h2 className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
                 Before / After Verification

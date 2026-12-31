@@ -1,8 +1,16 @@
 import type {
+  AuditResult,
+  ComposeAnalysisResult,
+  DuelState,
   ExperimentPlan,
   ExperimentResult,
   FixVerificationResult,
+  ResilienceStateMap,
+  Scorecard,
+  ServiceInspect,
+  SREStatus,
   Topology,
+  TrafficStatus,
 } from "./types";
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -27,8 +35,12 @@ export function fetchTopology(): Promise<Topology> {
   return request<Topology>("/api/topology");
 }
 
-export function askAiPlan(): Promise<ExperimentPlan> {
-  return request<ExperimentPlan>("/api/plan", { method: "POST" });
+export function askAiPlan(prompt?: string): Promise<ExperimentPlan> {
+  const trimmed = prompt?.trim();
+  return request<ExperimentPlan>("/api/plan", {
+    method: "POST",
+    ...(trimmed ? { body: JSON.stringify({ prompt: trimmed }) } : {}),
+  });
 }
 
 export function runExperiment(plan: ExperimentPlan): Promise<ExperimentResult> {
@@ -55,4 +67,75 @@ export function applyFixAndRerun(
 
 export function resetAll(): Promise<{ status: string }> {
   return request<{ status: string }>("/api/reset", { method: "POST" });
+}
+
+export function fetchTrafficStatus(): Promise<TrafficStatus> {
+  return request<TrafficStatus>("/api/traffic/status");
+}
+
+export function startTraffic(
+  intervalMs = 1000,
+  orderValueUsd = 50
+): Promise<TrafficStatus> {
+  return request<TrafficStatus>("/api/traffic/start", {
+    method: "POST",
+    body: JSON.stringify({
+      interval_ms: intervalMs,
+      order_value_usd: orderValueUsd,
+    }),
+  });
+}
+
+export function stopTraffic(): Promise<TrafficStatus> {
+  return request<TrafficStatus>("/api/traffic/stop", { method: "POST" });
+}
+
+export function fetchScorecard(): Promise<Scorecard> {
+  return request<Scorecard>("/api/scorecard");
+}
+
+export function runFullAudit(): Promise<AuditResult> {
+  return request<AuditResult>("/api/audit", { method: "POST" });
+}
+
+export function analyzeCompose(
+  yamlContent: string
+): Promise<ComposeAnalysisResult> {
+  return request<ComposeAnalysisResult>("/api/analyze-compose", {
+    method: "POST",
+    body: JSON.stringify({ yaml_content: yamlContent }),
+  });
+}
+
+export function inspectService(service: string): Promise<ServiceInspect> {
+  return request<ServiceInspect>(
+    `/api/services/${encodeURIComponent(service)}/inspect`
+  );
+}
+
+export function fetchResilienceState(): Promise<ResilienceStateMap> {
+  return request<ResilienceStateMap>("/api/resilience/state");
+}
+
+export function fetchSreStatus(): Promise<SREStatus> {
+  return request<SREStatus>("/api/sre/status");
+}
+
+export function startDuel(
+  rounds = 2,
+  roundDurationS = 10
+): Promise<DuelState> {
+  return request<DuelState>("/api/duel/start", {
+    method: "POST",
+    body: JSON.stringify({
+      rounds,
+      round_duration_s: roundDurationS,
+    }),
+  });
+}
+
+export function stopDuel(): Promise<DuelState | { status: string }> {
+  return request<DuelState | { status: string }>("/api/duel/stop", {
+    method: "POST",
+  });
 }

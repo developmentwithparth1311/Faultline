@@ -25,3 +25,7 @@ dashboard/.vite/
 .DS_Store
 .vscode/
 .idea/
+
+# Demo videos & local voiceover recordings
+*.mp4
+Audio_recordings/
