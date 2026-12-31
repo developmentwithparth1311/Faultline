@@ -15,12 +15,44 @@ logger = logging.getLogger(__name__)
 
 COMPOSE_PROJECT = "shop"
 ALLOWED_TARGETS = frozenset({"inventory", "payments"})
-ALLOWED_ATTACK_TYPES = frozenset({"kill", "pause", "latency"})
+TOXIPROXY_ATTACK_TYPES = frozenset({"latency", "jitter", "reset_peer", "bandwidth"})
+ALLOWED_ATTACK_TYPES = frozenset({"kill", "pause", "latency", "jitter", "reset_peer", "bandwidth"})
 DEFAULT_DURATION_S = 15
 MAX_DURATION_S = 30
 LATENCY_MS = 3000
 TOXIC_NAME = "faultline_latency"
 DEFAULT_TOXIPROXY_URL = os.getenv("TOXIPROXY_URL", "http://localhost:8474")
+
+TOXIC_SPECS: dict[str, dict[str, Any]] = {
+    "latency": {
+        "name": TOXIC_NAME,
+        "type": "latency",
+        "stream": "downstream",
+        "toxicity": 1.0,
+        "attributes": {"latency": LATENCY_MS},
+    },
+    "jitter": {
+        "name": "faultline_jitter",
+        "type": "latency",
+        "stream": "downstream",
+        "toxicity": 1.0,
+        "attributes": {"latency": 1500, "jitter": 1200},
+    },
+    "reset_peer": {
+        "name": "faultline_reset_peer",
+        "type": "reset_peer",
+        "stream": "downstream",
+        "toxicity": 1.0,
+        "attributes": {"timeout": 200},
+    },
+    "bandwidth": {
+        "name": "faultline_bandwidth",
+        "type": "bandwidth",
+        "stream": "downstream",
+        "toxicity": 1.0,
+        "attributes": {"rate": 1},
+    },
+}
 
 
 class AttackNotAllowedError(ValueError):
@@ -101,26 +133,23 @@ class AttackEngine:
             )
         return container
 
-    async def _add_latency_toxic(self, target: str) -> None:
+    async def _add_toxic(self, target: str, attack_type: str) -> None:
+        spec = TOXIC_SPECS[attack_type]
+        toxic_name = spec["name"]
         async with httpx.AsyncClient(timeout=5.0) as client:
             # Remove any stale toxic with the same name first
-            await client.delete(f"{self._toxiproxy_url}/proxies/{target}/toxics/{TOXIC_NAME}")
+            await client.delete(f"{self._toxiproxy_url}/proxies/{target}/toxics/{toxic_name}")
             resp = await client.post(
                 f"{self._toxiproxy_url}/proxies/{target}/toxics",
-                json={
-                    "name": TOXIC_NAME,
-                    "type": "latency",
-                    "stream": "downstream",
-                    "toxicity": 1.0,
-                    "attributes": {"latency": LATENCY_MS},
-                },
+                json=spec,
             )
             resp.raise_for_status()
 
-    async def _remove_latency_toxic(self, target: str) -> None:
+    async def _remove_toxic(self, target: str, attack_type: str) -> None:
+        toxic_name = TOXIC_SPECS[attack_type]["name"]
         async with httpx.AsyncClient(timeout=5.0) as client:
             resp = await client.delete(
-                f"{self._toxiproxy_url}/proxies/{target}/toxics/{TOXIC_NAME}"
+                f"{self._toxiproxy_url}/proxies/{target}/toxics/{toxic_name}"
             )
             if resp.status_code not in (200, 204, 404):
                 resp.raise_for_status()
@@ -133,8 +162,8 @@ class AttackEngine:
         if attack_type == "pause":
             await asyncio.to_thread(container.pause)
             return container
-        if attack_type == "latency":
-            await self._add_latency_toxic(target)
+        if attack_type in TOXIPROXY_ATTACK_TYPES:
+            await self._add_toxic(target, attack_type)
             return container
         raise AttackNotAllowedError(f"Unsupported attack type: {attack_type}")
 
@@ -155,8 +184,8 @@ class AttackEngine:
                     container.unpause()
 
             await asyncio.to_thread(_unpause_if_paused)
-        elif attack_type == "latency":
-            await self._remove_latency_toxic(target)
+        elif attack_type in TOXIPROXY_ATTACK_TYPES:
+            await self._remove_toxic(target, attack_type)
 
     async def _invoke_callback(self, cb: Callback | None) -> None:
         if cb is None:
